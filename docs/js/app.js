@@ -1095,6 +1095,15 @@
       { key: 'medreviews', name: 'MedReviews', channel: 'medreviews', treatment: '—', status: '', spend: 0, leads: 7, booked: 1, arrived: 0, paid: 0, rev: 0, revNull: true, src: true },
     ],
     treatments: ['פייסטייט', 'מורפיאוס 8', 'בוטוקס', 'השתלת שיער'],
+    /* revenue by treatment type (month, demo) — sums exactly to CD.revenue; 'paid' = patients who paid for that treatment
+       in the period (new + returning), so it is larger than the 'new paying patients' KPI */
+    treatmentRevenue: [
+      { name: 'פייסטייט', rev: 41200, paid: 9, color: 'var(--ac-blue)' },
+      { name: 'מורפיאוס 8', rev: 33600, paid: 8, color: 'var(--ac-purple)' },
+      { name: 'בוטוקס', rev: 21800, paid: 16, color: 'var(--ac-orange)' },
+      { name: 'השתלת שיער', rev: 18900, paid: 2, color: 'var(--ch-missed_call, #ec4899)' },
+      { name: 'טיפולים אחרים', rev: 12900, paid: 11, color: 'var(--ac-cyan)' },
+    ],
   };
   const ATT_CATS = [
     { key: 'no_response', title: 'חדשים שלא קיבלו מענה', color: 'var(--ac-red)', exit: 'יוצא מהרשימה כשהצוות או המערכת עונים', items: [
@@ -1155,24 +1164,59 @@
   function clinicHead(title, sub) {
     return `<div class="page-head"><h1>${title}</h1><span class="badge yellow">נתוני דמו</span><span class="badge" style="background:var(--gray-soft);color:var(--muted);font-weight:600">גרסה ${VER()}</span></div>${sub ? `<div class="cell-sub" style="margin:2px 0 14px">${sub}</div>` : ''}`;
   }
-  const FCOLORS = ['var(--ac-blue)', 'var(--ac-orange)', 'var(--ac-olive)', 'var(--ac-green)'];
-  function funnelBars(st) {
+  const FCOLORS = ['var(--ac-blue)', 'var(--ac-orange)', 'var(--ac-olive)', 'var(--ac-green)']; /* --ac-olive slot = teal */
+  /* real funnel: stacked trapezoids, wide → narrow, non-linear (sqrt) widths so the last stage always fits its label */
+  function funnelShape(st) {
     const first = st[0][1] || 1;
-    let o = '<div class="fb">';
+    const W = st.map(([, v]) => 42 + 58 * Math.sqrt(Math.min(1, v / first)));
+    for (let i = 1; i < W.length; i++) W[i] = Math.max(36 - i, Math.min(W[i], W[i - 1] - 7));
+    const bot = (i) => i < W.length - 1 ? W[i + 1] : Math.max(28, W[i] - 9);
+    const f1 = (n) => n.toFixed(1);
+    let o = '<div class="fn">';
     st.forEach(([nm, v], i) => {
-      const w = Math.max(3, Math.round(v / first * 100));
-      if (i) o += `<div class="fb-conv"><b class="num">${Math.round(v / (st[i - 1][1] || 1) * 100)}%</b> המרה · <span class="num">${Math.round(v / first * 100)}%</span> מההתחלה</div>`;
-      o += `<div class="fb-row"><span class="fb-n">${nm}</span><div class="fb-track"><div class="fb-bar" style="width:${w}%;background:${FCOLORS[i]}"><b class="num">${v}</b></div></div></div>`;
+      const t = W[i], b = bot(i);
+      const clip = `polygon(${f1(50 - t / 2)}% 0, ${f1(50 + t / 2)}% 0, ${f1(50 + b / 2)}% 100%, ${f1(50 - b / 2)}% 100%)`;
+      const side = i ? `<b class="num">${Math.round(v / (st[i - 1][1] || 1) * 100)}%</b> המרה<br><span class="num">${Math.round(v / first * 100)}%</span> מההתחלה`
+        : `<span class="num">100%</span> מההתחלה`;
+      o += `<div class="fn-row"><div class="fn-stage" style="--c:${FCOLORS[i]};clip-path:${clip};-webkit-clip-path:${clip}"><span class="fn-name">${nm}</span><b class="num fn-count">${v}</b></div><div class="fn-side">${side}</div></div>`;
     });
-    o += `<div class="fb-e2e">המרה מקצה לקצה: <b class="num">${Math.round(st[3][1] / first * 100)}%</b></div></div>`;
+    o += `<div class="fn-e2e">המרה מקצה לקצה: <b class="num">${Math.round(st[3][1] / first * 100)}%</b></div></div>`;
     return o;
+  }
+  /* revenue by treatment for a period: largest-remainder rounding so the rows always sum to the overview revenue */
+  function treatmentRevenue(p) {
+    const f = PSCALE[p] || 1, total = Math.round(CD.revenue * f);
+    const rows = CD.treatmentRevenue.map(t => ({ ...t, raw: t.rev * f, rev: Math.floor(t.rev * f), paid: t.paid ? Math.max(1, Math.round(t.paid * f)) : 0 }));
+    let left = total - rows.reduce((a, t) => a + t.rev, 0);
+    [...rows].sort((a, b) => (b.raw - Math.floor(b.raw)) - (a.raw - Math.floor(a.raw))).forEach(t => { if (left > 0) { t.rev++; left--; } });
+    return rows;
+  }
+  const TR_COLORS = ['var(--ac-blue)', 'var(--ac-purple)', 'var(--ac-orange)', 'var(--ch-missed_call, #ec4899)', 'var(--ac-cyan)', 'var(--ac-red)'];
+  function treatmentBreakdown(rows, opts = {}) {
+    rows = rows.filter(t => t.rev > 0).sort((a, b) => b.rev - a.rev);
+    if (!rows.length) return '<div class="cell-sub">אין הכנסות משויכות בסינון הנוכחי.</div>';
+    const total = rows.reduce((a, t) => a + t.rev, 0) || 1, paid = rows.reduce((a, t) => a + t.paid, 0);
+    const mx = Math.max(1, ...rows.map(t => t.rev));
+    const link = (n) => CD.treatments.includes(n) && opts.linkP != null ? `<a href="#/channels?treatment=${encodeURIComponent(n)}${opts.linkP !== 'month' ? '&p=' + opts.linkP : ''}">${n}</a>` : n;
+    return `<div class="trb">
+      <div class="tr-row tr-head"><span class="tr-name">סוג טיפול</span><span class="tr-track-h"></span><span class="tr-rev">הכנסות</span><span class="tr-share">נתח</span><span class="tr-meta">${opts.paidLabel || 'מטופלים ששילמו'} · ממוצע למטופל</span></div>
+      ${rows.map((t, i) => `<div class="tr-row" style="--c:${t.color || TR_COLORS[i % TR_COLORS.length]}">
+        <span class="tr-name">${link(t.name)}</span>
+        <span class="tr-track"><span class="tr-bar" style="width:${Math.max(2, Math.round(t.rev / mx * 100))}%"></span></span>
+        <b class="tr-rev num">${ils(t.rev)}</b>
+        <span class="tr-share num">${Math.round(t.rev / total * 100)}%</span>
+        <span class="tr-meta"><span class="num">${t.paid}</span> מטופלים · ממוצע <span class="num">${t.paid ? ils(Math.round(t.rev / t.paid)) : '—'}</span></span>
+      </div>`).join('')}
+      <div class="tr-foot">סה״כ: <b class="num">${ils(rows.reduce((a, t) => a + t.rev, 0))}</b> · <span class="num">${paid}</span> ${opts.paidLabel || 'מטופלים ששילמו'}${opts.note ? ' · ' + opts.note : ''}</div>
+    </div>`;
   }
   function clinicDonut(chans) {
     const pal = chans.map(c => chColor(c.key));
     const tot = chans.reduce((a, c) => a + c.leads, 0) || 1;
     let acc = 0;
-    const segs = chans.map((c, i) => { const f = acc / tot * 360; acc += c.leads; return `${pal[i]} ${f}deg ${acc / tot * 360}deg`; }).join(', ');
-    return `<div class="donut-wrap"><div class="donut" style="background:conic-gradient(${segs})"><div class="hole"><div><b class="num">${tot}</b><small>לידים</small></div></div></div>
+    const segA = chans.map((c, i) => { const f = acc / tot * 360; acc += c.leads; return [pal[i], f, acc / tot * 360]; });
+    const segs = segA.map(([c, a, b]) => `${c} ${a}deg ${b}deg`).join(', ');
+    return `<div class="donut-wrap"><div class="donut" data-segs='${JSON.stringify(segA)}' style="background:conic-gradient(${segs})"><div class="hole"><div><b class="num">${tot}</b><small>לידים</small></div></div></div>
       <div class="donut-legend">${chans.map((c, i) => `<a class="dl-row" href="#/channels?channel=${c.key}"><span class="dotk" style="background:${pal[i]}"></span><span class="dl-name">${c.name}</span><b class="num">${c.leads} · ${Math.round(c.leads / tot * 100)}%</b></a>`).join('')}</div></div>`;
   }
   function scaledChannels(p) {
@@ -1188,11 +1232,121 @@
   const chBadge = (key) => `<span class="badge ch" style="--chc:${chColor(key)}">${chDot(key)}${chanName(key)}</span>`;
   const chanName = (key) => (CD.channels.find(c => c.key === key) || {}).name || key;
 
+  /* ---- data fill animations (v49): run after every route / period / filter render.
+   *  Numbers count up (from 0 on a new page, from the previous value on a filter change), bars grow from the
+   *  right (RTL), chart bars grow up, the donut sweeps, the funnel fills stage by stage, status tiles fade in.
+   *  Final DOM = exactly the rendered markup (animations never hold a fill). Off under prefers-reduced-motion. ---- */
+  const Anim = (() => {
+    let gen = 0, lastPage = '', lastHash = '';
+    const prev = new Map(), prevW = new Map();
+    const reduced = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const ease = (t) => 1 - Math.pow(1 - t, 3);
+    const EASE = 'cubic-bezier(.22,.8,.3,1)';
+    const NUM_SEL = '.s-value, .ac-num, .msg-num, .att-hero-total, .att-hero-cat .n, .donut .hole b, .fn-count, .fn-side .num, .fn-e2e .num, .tr-rev, .tr-share, .tr-foot b, .att-badge';
+    const parse = (txt) => {
+      const m = txt.match(/^(\D*?)(-?\d[\d,]*(?:\.\d+)?)(.*)$/s);
+      if (!m) return null;
+      const raw = m[2], dec = (raw.split('.')[1] || '').length;
+      return { pre: m[1], suf: m[3], val: parseFloat(raw.replace(/,/g, '')), dec, comma: raw.includes(',') };
+    };
+    const fmt = (n, p) => { let s = n.toFixed(p.dec); if (p.comma) { const [a, b] = s.split('.'); s = a.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (b ? '.' + b : ''); } return p.pre + s + p.suf; };
+    const keyOf = (el, i, page) => {
+      const box = el.closest('.stat, .att-counter, .msg-tile, .att-hero-cat, .fn-row, .tr-row, .c2-col, .card, .att-cat');
+      const lab = box && box.querySelector('.s-label, .ac-label, .msg-label, .t, .fn-name, .tr-name, h3');
+      const idx = box && box.parentElement ? [...box.parentElement.children].indexOf(box) : i;
+      return page + '|' + (lab ? lab.textContent.replace(/ · .*/, '').trim() : idx) + '|' + el.className + '|' + (box && box.classList.contains('c2-col') ? idx : '');
+    };
+    function countUp(el, from, p, final, delay, myGen) {
+      const dur = 800, t0 = performance.now() + delay;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'inline') el.style.display = 'inline-block';
+      el.style.minWidth = el.getBoundingClientRect().width + 'px';
+      el.textContent = fmt(from, p);
+      const step = (now) => {
+        if (myGen !== gen || !el.isConnected) return;
+        const t = Math.min(1, Math.max(0, (now - t0) / dur));
+        el.textContent = t >= 1 ? final : fmt(from + (p.val - from) * ease(t), p);
+        if (t < 1) requestAnimationFrame(step); else { el.style.minWidth = ''; el.style.display = ''; }
+      };
+      requestAnimationFrame(step);
+    }
+    const play = (el, kf, o) => { try { return el.animate(kf, { easing: EASE, fill: 'backwards', ...o }); } catch (e) { return null; } };
+    function run(root, page, opts = {}) {
+      const myGen = ++gen;
+      const fresh = opts.replay || page !== lastPage;
+      const sameHash = !opts.replay && location.hash === lastHash;
+      lastPage = page; lastHash = location.hash;
+      const nums = [...root.querySelectorAll(NUM_SEL)];
+      const bars = [...root.querySelectorAll('.tr-bar')];
+      const doAnim = !reduced();
+      /* numbers */
+      nums.forEach((el, i) => {
+        const final = el.textContent, p = parse(final);
+        const k = keyOf(el, i, page);
+        const before = prev.get(k);
+        prev.set(k, p ? p.val : null);
+        if (!doAnim || !p || el.children.length) return;
+        const from = fresh || before == null ? 0 : before;
+        if (from === p.val || (sameHash && before === p.val)) return;
+        const row = el.closest('.fn-row'), d = row ? 140 * [...row.parentElement.children].indexOf(row) : 0;
+        countUp(el, from, p, final, Math.max(0, d), myGen);
+      });
+      if (!doAnim) { bars.forEach((b, i) => prevW.set(page + '|' + (b.closest('.tr-row')?.querySelector('.tr-name')?.textContent.trim() || i), b.style.width)); return; }
+      if (sameHash) return;
+      /* horizontal bars (treatment revenue): grow from the right (RTL start), small stagger */
+      bars.forEach((b, i) => {
+        const k = page + '|' + (b.closest('.tr-row')?.querySelector('.tr-name')?.textContent.trim() || i);
+        const to = b.style.width, from = fresh ? '0%' : (prevW.get(k) || '0%');
+        prevW.set(k, to);
+        if (from !== to) play(b, [{ width: from }, { width: to }], { duration: 750, delay: 60 * i });
+      });
+      /* response-time stacked bar: reveal from the right */
+      root.querySelectorAll('.rtbar').forEach(r => play(r, [{ clipPath: 'inset(0 0 0 100%)' }, { clipPath: 'inset(0 0 0 0)' }], { duration: 850 }));
+      /* column chart: bars grow up, values fade in */
+      root.querySelectorAll('.c2-col').forEach((c, i) => {
+        const bar = c.querySelector('.c2-bar'), v = c.querySelector('.c2-val');
+        if (bar) play(bar, [{ height: '0%' }, { height: bar.style.height }], { duration: 700, delay: 28 * i });
+        if (v) play(v, [{ opacity: 0 }, { opacity: 1 }], { duration: 400, delay: 28 * i + 300 });
+      });
+      /* donut: conic sweep */
+      root.querySelectorAll('.donut[data-segs]').forEach(d => {
+        const segs = JSON.parse(d.dataset.segs), finalBg = d.style.background, t0 = performance.now(), dur = 900;
+        const track = 'var(--gray-soft)';
+        const frame = (now) => {
+          if (myGen !== gen || !d.isConnected) return;
+          const t = Math.min(1, (now - t0) / dur), e = ease(t) * 360;
+          if (t >= 1) { d.style.background = finalBg; return; }
+          const parts = segs.map(([c, a, b]) => `${c} ${Math.min(a, e)}deg ${Math.min(b, e)}deg`);
+          d.style.background = `conic-gradient(${parts.join(', ')}, ${track} ${e}deg 360deg)`;
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      });
+      /* funnel: stage by stage from the top */
+      root.querySelectorAll('.fn').forEach(fn => {
+        fn.querySelectorAll('.fn-row').forEach((row, i) => {
+          const st = row.querySelector('.fn-stage'), side = row.querySelector('.fn-side');
+          play(st, [{ opacity: 0, transform: 'scaleX(.5)' }, { opacity: 1, transform: 'none' }], { duration: 560, delay: 140 * i });
+          if (side) play(side, [{ opacity: 0, transform: 'translateX(-6px)' }, { opacity: 1, transform: 'none' }], { duration: 420, delay: 140 * i + 160 });
+        });
+        const e2e = fn.querySelector('.fn-e2e');
+        if (e2e) play(e2e, [{ opacity: 0 }, { opacity: 1 }], { duration: 400, delay: 140 * 4 + 120 });
+      });
+      /* status indicators / attention tiles: gentle fade + scale */
+      const soft = [...root.querySelectorAll('.att-hero-cat, .sys-tile, .status-mini .sdot, .att-cat .att-badge, .att-row2')];
+      soft.forEach((el, i) => play(el, [{ opacity: 0, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: 420, delay: Math.min(i, 14) * 35 }));
+    }
+    return { run };
+  })();
+
   function viewClinic(screen, param) {
     clearInterval(state.convoTimer);
     shell('clinic', '<div id="clinic-body"></div>', null, 'clinic', screen);
     const el = document.getElementById('clinic-body');
     ({ overview: clinicOverview, attention: clinicAttention, channels: clinicChannels, campaign: clinicCampaign, messages: clinicMessages, status: clinicStatus }[screen] || clinicOverview)(el, param);
+    const page = (location.hash || '#/').split('?')[0];
+    Anim.run(el, page);
+    el.querySelectorAll('#rng-from, #rng-to').forEach(inp => inp.addEventListener('change', () => Anim.run(el, page, { replay: true })));
   }
 
   function clinic404() {
@@ -1267,6 +1421,9 @@
             <tbody>${chans.map(c => `<tr data-chlink="${c.key}" style="cursor:pointer"><td data-h="ערוץ">${chDot(c.key)}<b>${c.name}</b></td><td data-h="לידים" class="num">${c.leads}</td><td data-h="נקבעו" class="num">${c.booked} · ${Math.round(c.booked / (c.leads || 1) * 100)}%</td></tr>`).join('')}</tbody>
           </table></div>
         </div>
+      </div>
+      <div class="card" style="margin:14px 0 0"><h3>הכנסות לפי סוג טיפול <span class="chip">${pname(p)}</span></h3>
+        ${treatmentBreakdown(treatmentRevenue(p), { linkP: p, note: 'זהה לכרטיס ההכנסות למעלה. כולל מטופלים חוזרים' })}
       </div>
       <a class="status-mini" href="#/status"><span class="sdot ok"></span> 6 מקורות פעילים · פרסום גוגל טרם חובר · ${CLINIC.updatedAgo}</a>
       <div class="alert-strip" style="margin-top:10px"><span class="as-ico">⚠</span><span><b>נתונים חלקיים:</b> פרסום גוגל טרם חובר — ההוצאה והלידים מגוגל אינם נכללים כרגע בדוחות. שאר המקורות מלאים.</span></div>`;
@@ -1355,7 +1512,7 @@
         </div>
       </div>
       <div class="card" style="margin:0 0 12px"><h3>המשפך${one ? ' — ' + one.name : ' — כל הערוצים'} <span class="chip">לפי תאריך ליד</span></h3>
-        ${funnelBars([['לידים', fs.leads], ['קבעו תור', fs.booked], ['הגיעו', fs.arrived], ['שילמו', fs.paid]])}
+        ${funnelShape([['לידים', fs.leads], ['קבעו תור', fs.booked], ['הגיעו', fs.arrived], ['שילמו', fs.paid]])}
         <div class="cell-sub" style="margin-top:8px">⚠ חלק מהקוהורט צעיר משבועיים — אחוזי ההמרה עשויים להשתנות ככל שהקוהורט מתבגר.</div>
       </div>
       <div class="card" style="margin:0 0 12px"><h3>משפך לפי ערוץ <span class="chip">לפי תאריך ליד</span></h3>
@@ -1386,6 +1543,14 @@
           </tbody>
         </table></div>
         <div class="cell-sub" style="margin-top:8px">לחיצה על שורה פותחת זום מלא על הקמפיין. שורת הסיכום זהה לכרטיסי ה-KPI למעלה.</div>
+      </div>
+      <div class="card" style="margin:0 0 12px"><h3>הכנסות משויכות לפי סוג טיפול <span class="chip">לפי הסינון</span></h3>
+        ${treatmentBreakdown(Object.values(visCamps.filter(c => !c.revNull && c.rev > 0).reduce((a, c) => {
+          const n = c.treatment === '—' ? 'ללא טיפול משויך' : c.treatment;
+          a[n] = a[n] || { name: n, rev: 0, paid: 0, color: TR_COLORS[Math.max(0, CD.treatmentRevenue.findIndex(t => t.name === n))] };
+          if (c.treatment === '—') a[n].color = 'var(--ac-red)';
+          a[n].rev += c.rev; a[n].paid += c.paid; return a;
+        }, {})), { paidLabel: 'שילמו', note: 'זהה לשורת הסיכום בטבלת הקמפיינים' })}
       </div>
       <div class="card" style="margin:0"><h3>זמן מענה ראשון <span class="chip">שעון מלא</span></h3>
         ${respBar}
@@ -1429,7 +1594,7 @@
       <div class="cell-sub" style="margin:0 0 12px">עלות למטופל משלם: <b>${cpp}</b></div>
       <div class="dash-2col">
         <div class="card" style="margin:0"><h3>המשפך של הקמפיין <span class="chip">לפי תאריך ליד</span></h3>
-          ${funnelBars([['לידים', c.leads], ['קבעו תור', c.booked], ['הגיעו', c.arrived], ['שילמו', c.paid]])}
+          ${funnelShape([['לידים', c.leads], ['קבעו תור', c.booked], ['הגיעו', c.arrived], ['שילמו', c.paid]])}
         </div>
         <div class="card" style="margin:0"><h3>לידים — 14 ימים אחרונים</h3>
           <div dir="ltr">${c2chart(trend, { labels, tip: (i) => `${trend[i]} לידים` })}</div>
